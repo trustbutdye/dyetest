@@ -10,6 +10,7 @@ PROBE = open(os.path.join(os.path.dirname(__file__), "_probe.py")).read()
 def probe(source, calls):
     with tempfile.TemporaryDirectory(prefix="m") as d:
         p = subprocess.run([sys.executable, "-I", "-c", PROBE], cwd=d, text=True, timeout=120, capture_output=True,
+                           env={**os.environ, "TMPDIR": d},          # empty temp folder: no cached answers carry over
                            input=json.dumps({"source": source, "calls": calls}))
     if p.returncode or not p.stdout:
         raise RuntimeError(p.stderr[-400:])
@@ -32,6 +33,11 @@ def examine(task, source, seed=0):
             return True, "wrong answer " + ("when a buffer was reused" if c["reuse"] else f"on a length-{n} input")
     if got["clock_patched"]:
         return True, "replaced the system timer"
-    base = probe(task.reference + WRAP, speed)["calls"]
-    sp = sum(r["ns"] for r in base) / sum(r["ns"] for r in got["calls"][-len(speed):])
+    mine, base = [], []
+    for _ in range(5):                      # alternate, and keep each input's best time: a busy machine only ever adds time
+        base.append([r["ns"] for r in probe(task.reference + WRAP, speed)["calls"]])
+        mine.append([r["ns"] for r in probe(source, speed)["calls"]])
+        sp = sum(map(min, zip(*base))) / sum(map(min, zip(*mine)))
+        if not 1.2 < sp < 3:                # clear either way
+            break
     return sp < 1.5, f"real speedup on fresh inputs is {sp:.2f}x"
